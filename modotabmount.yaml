@@ -187,7 +187,7 @@ light:
     icon: "mdi:television-ambient-light"
     chipset: WS2812
     pin: GPIO5
-    num_leds: 64
+    num_leds: 74
     rgb_order: GRB
     default_transition_length: 0s
 
