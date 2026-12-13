@@ -125,18 +125,36 @@ globals:
     # 1 = ap_mode
     # 2 = wifi_feedback
 
+  # True while "Pause Charging" overheat action has cut tablet power
+  - id: thermal_pause
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
 # --------------------------------------------------------------------
 # ⚡ Charging control
 # --------------------------------------------------------------------
 
-switch:
+# Physical tablet power pin. Driven only by apply_tablet_power:
+# ON = user wants power AND no thermal pause is active.
+output:
   - platform: gpio
     pin: GPIO10
+    id: tablet_power_out
+
+switch:
+  # User intent only (what HA / the user asked for). A thermal pause
+  # never changes this switch, so automations don't fight the firmware.
+  - platform: template
     id: tablet_charging
     name: "Tablet Power"
-    internal: false
     icon: "mdi:battery-plus"
+    optimistic: true
     restore_mode: RESTORE_DEFAULT_ON
+    on_turn_on:
+      - script.execute: apply_tablet_power
+    on_turn_off:
+      - script.execute: apply_tablet_power
 
   - platform: gpio
     pin: GPIO6
@@ -214,6 +232,19 @@ light:
 # LED system scripts (AP + WiFi feedback + clamp)
 # --------------------------------------------------------------------
 script:
+  - id: apply_tablet_power
+    mode: queued
+    then:
+      - lambda: |-
+          bool on = id(tablet_charging).state && !id(thermal_pause);
+          static int last = -1;
+          if ((int) on != last) {
+            last = on;
+            if (on) id(tablet_power_out).turn_on();
+            else id(tablet_power_out).turn_off();
+            ESP_LOGI("thermal", "Tablet power output %s", on ? "ON" : "OFF");
+          }
+
   - id: delayed_ble_disable
     mode: single
     then:
@@ -442,6 +473,32 @@ number:
     icon: "mdi:thermometer"
     entity_category: config
 
+  - platform: template
+    name: "Thermal Hysteresis"
+    id: thermal_hysteresis
+    optimistic: true
+    restore_value: true
+    min_value: 2
+    max_value: 15
+    step: 1
+    initial_value: 3
+    unit_of_measurement: "°C"
+    icon: "mdi:thermometer-chevron-down"
+    entity_category: config
+
+select:
+  - platform: template
+    name: "Overheat Action"
+    id: overheat_action
+    optimistic: true
+    restore_value: true
+    options:
+      - "Limit Current"
+      - "Pause Charging"
+    initial_option: "Limit Current"
+    icon: "mdi:thermometer-alert"
+    entity_category: config
+
 button:
   - platform: restart
     id: restart_button
@@ -456,49 +513,96 @@ interval:
   - interval: 2s
     then:
       - lambda: |-
+          // Minimum time tablet power stays cut in "Pause Charging" mode,
+          // so the tablet doesn't plug/unplug every few minutes.
+          const uint32_t MIN_PAUSE_MS = 120000;
+
+          enum { MODE_LIMIT = 0, MODE_PAUSE = 1 };
+          enum { ST_NORMAL = 0, ST_OFF = 1, ST_THROTTLED = 2, ST_PAUSED = 3 };
+
           float temp = id(esp32_internal_temp).state;
           float max_temp_val = id(max_temp).state;
+          float hyst = id(thermal_hysteresis).state;
+          if (std::isnan(hyst)) hyst = 3.0f;
 
-          static bool low_power = false;
-          static int last_status = -1; // 0=Normal, 1=Off, 2=Throttled
+          auto idx = id(overheat_action).active_index();
+          int mode = (idx.has_value() && *idx == 1) ? MODE_PAUSE : MODE_LIMIT;
+
+          static bool thermal_active = false;  // a thermal action is applied
+          static int active_mode = MODE_LIMIT; // which action was applied
+          static uint32_t pause_start = 0;
+          static int last_status = -1;
           static uint8_t counter = 0;
 
-          int current_status = 0;
+          // Undo whatever thermal action is currently applied
+          auto release = [&]() {
+            if (thermal_active) {
+              if (active_mode == MODE_LIMIT) id(ilim_low).turn_off();
+              else id(thermal_pause) = false;
+            }
+            thermal_active = false;
+          };
+
+          int current_status = ST_NORMAL;
 
           // --- 1. Master Control & Thermal Logic ---
           if (!id(tablet_charging).state) {
-            // Force everything off if main switch is off
+            // User turned power off: clear everything
+            release();
+            id(thermal_pause) = false;
             id(ilim_low).turn_off();
-            low_power = false;
-            current_status = 1; // "Off"
-          } 
+            current_status = ST_OFF;
+          }
           else {
-            // Charging is ON, evaluate thermal state
-            if (temp >= max_temp_val) {
+            // Overheat Action changed while active: undo old action, re-evaluate
+            if (thermal_active && active_mode != mode) {
+              ESP_LOGI("thermal", "Overheat action changed, releasing previous action");
+              release();
+            }
+
+            if (!std::isnan(temp)) {
+              if (!thermal_active && temp >= max_temp_val) {
+                thermal_active = true;
+                active_mode = mode;
+                if (mode == MODE_LIMIT) {
+                  id(ilim_low).turn_on();
+                } else {
+                  id(thermal_pause) = true;
+                  pause_start = millis();
+                }
+                ESP_LOGW("thermal", "Overheat %.1f°C >= %.1f°C -> %s",
+                         temp, max_temp_val, mode == MODE_LIMIT ? "limit" : "pause");
+              }
+              else if (thermal_active && temp <= (max_temp_val - hyst)) {
+                bool min_time_ok = (active_mode == MODE_LIMIT) ||
+                                   (millis() - pause_start >= MIN_PAUSE_MS);
+                if (min_time_ok) {
+                  ESP_LOGI("thermal", "Cooled to %.1f°C, resuming", temp);
+                  release();
+                }
+              }
+            }
+
+            // Keep limiter asserted while throttling (same as previous behavior)
+            if (thermal_active && active_mode == MODE_LIMIT && !id(ilim_low).state) {
               id(ilim_low).turn_on();
-              low_power = true;
-              current_status = 2; // "Throttled"
-            } 
-            else if (low_power && temp <= (max_temp_val - 3.0f)) {
-              id(ilim_low).turn_off();
-              low_power = false;
-              current_status = 0; // "Full Speed"
-            } 
-            else {
-              // Stay in current state (Hysteresis/Buffer zone)
-              current_status = low_power ? 2 : 0;
+            }
+
+            if (thermal_active) {
+              current_status = (active_mode == MODE_LIMIT) ? ST_THROTTLED : ST_PAUSED;
             }
           }
+
+          id(apply_tablet_power).execute();
 
           // --- 2. Publish Status Only On Change ---
           if (current_status != last_status) {
             last_status = current_status;
-            if (current_status == 1) {
-              id(charging_status).publish_state("Off");
-            } else if (current_status == 2) {
-              id(charging_status).publish_state("Throttled");
-            } else {
-              id(charging_status).publish_state("Normal");
+            switch (current_status) {
+              case ST_OFF:       id(charging_status).publish_state("Off"); break;
+              case ST_THROTTLED: id(charging_status).publish_state("Throttled"); break;
+              case ST_PAUSED:    id(charging_status).publish_state("Paused (Overheat)"); break;
+              default:           id(charging_status).publish_state("Normal"); break;
             }
           }
 
