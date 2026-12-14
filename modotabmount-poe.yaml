@@ -404,12 +404,19 @@ sensor:
   - platform: ina219
     address: 0x40
     shunt_resistance: 0.01 ohm
+    # Current Calibration corrects boards whose shunt reads high/low
+    # (e.g. layout/resistor tolerance). Power is derived from current,
+    # so it gets the same factor. Bus voltage is unaffected.
     current:
       id: ina_current
       internal: true
+      filters:
+        - lambda: 'return x * id(current_calibration).state / 100.0f;'
     power:
       id: ina_power
       internal: true
+      filters:
+        - lambda: 'return x * id(current_calibration).state / 100.0f;'
     bus_voltage:
       id: ina_voltage
       internal: true
@@ -469,6 +476,22 @@ number:
     initial_value: 90
     unit_of_measurement: "°C"
     icon: "mdi:thermometer"
+    entity_category: config
+
+  # Multiplier for measured current and power (100% = no correction).
+  # Example: shows 2.20 A, USB meter shows 1.60 A -> 1.60 / 2.20 = 72.7%
+  - platform: template
+    name: "Current Calibration"
+    id: current_calibration
+    optimistic: true
+    restore_value: true
+    min_value: 50
+    max_value: 150
+    step: 0.1
+    initial_value: 100
+    unit_of_measurement: "%"
+    mode: box
+    icon: "mdi:tune-variant"
     entity_category: config
 
 button:
