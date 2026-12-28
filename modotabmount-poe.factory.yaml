@@ -18,7 +18,7 @@ dashboard_import:
 
 # Sets up Bluetooth LE (Only on ESP32) to allow the user
 # to provision wifi credentials to the device.
-esp32_improv:
+improv_ble:
   authorizer: none
 
 # Sets up the improv via serial client for Wi-Fi provisioning.
@@ -27,12 +27,13 @@ improv_serial:
 
 # Used to pull OTA updates
 http_request:
+  id: http_request_client
   verify_ssl: false
   buffer_size_rx: 2048
   buffer_size_tx: 2048
 
+# The esphome OTA platform comes from the core config above.
 ota:
-  - platform: esphome
   - platform: http_request
     id: ota_http_request
 
@@ -49,6 +50,7 @@ update:
 button:
   - platform: factory_reset
     name: "Reset to Factory Settings"
+    id: btn_factory_reset
     icon: "mdi:cog-refresh"
     entity_category: config
 

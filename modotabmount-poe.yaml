@@ -72,6 +72,7 @@ wifi:
 captive_portal:
 ota:
   - platform: esphome
+    id: ota_esphome
 
 web_server:
   port: 80
@@ -292,9 +293,11 @@ text_sensor:
   - platform: debug
     device:
       name: "Device Info"
+      id: debug_device_info
       disabled_by_default: true
     reset_reason:
       name: "Device Reset Reason"
+      id: debug_reset_reason
   - platform: template
     name: "Bluetooth Status"
     id: bluetooth_status
@@ -431,12 +434,14 @@ sensor:
 
   - platform: uptime
     name: "Uptime"
+    id: uptime_sensor
     type: seconds
     icon: "mdi:clock-outline"
     entity_category: diagnostic
 
   - platform: wifi_signal
     name: "WiFi Signal"
+    id: wifi_signal_sensor
     update_interval: 60s
     icon: "mdi:wifi"
     entity_category: diagnostic
@@ -444,22 +449,27 @@ sensor:
   - platform: debug
     free:
       name: "Heap Free"
+      id: debug_heap_free
       icon: "mdi:memory"
       disabled_by_default: true
     block:
       name: "Heap Max Block"
+      id: debug_heap_max_block
       icon: "mdi:memory"
       disabled_by_default: true
     min_free:
       name: "Heap Min Free"
+      id: debug_heap_min_free
       icon: "mdi:memory"
       disabled_by_default: true
     fragmentation:
       name: "Heap Fragmentation"
+      id: debug_heap_fragmentation
       icon: "mdi:vector-polyline"
       disabled_by_default: true
     loop_time:
       name: "Loop Time"
+      id: debug_loop_time
       icon: "mdi:timer-outline"
       disabled_by_default: true
 
